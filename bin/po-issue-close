@@ -1,0 +1,62 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+. "${0%/*}/count.sh"
+
+[ "$#" -eq 2 ] || {
+  echo "usage: po-issue-close ISSUE REASON" >&2
+  exit 2
+}
+issue=$1
+reason=$2
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid issue "$issue"
+loop_valid line "$reason"
+loop_forge
+
+event=$(jq -cn --argjson issue "$issue" '{issue: $issue}')
+
+fail() {
+  loop_event po-issue-close error "$event"
+  echo "po-issue-close: $1" >&2
+  exit 1
+}
+
+refuse() {
+  loop_event po-issue-close refused "$event"
+  echo "po-issue-close: $1" >&2
+  exit 3
+}
+
+pending=$(count_pending "$issue") || fail "could not read the journal's events"
+
+view=$(forge_issue_view "$APP_REPO" "$issue" url,state,labels) || fail "could not read issue $issue"
+jq -e --argjson issue "$issue" '(.url // "") | test("/issues/\($issue)$")' <<< "$view" > /dev/null ||
+  refuse "$issue is not an issue; close a pull request with po-close"
+! loop_for_owner "$view" || refuse "issue $issue is a question for the owner"
+[ "$(jq -r '.state' <<< "$view")" = OPEN ] || refuse "issue $issue is not open"
+
+prs=$(forge_prs_open "$APP_REPO") || fail "could not read the open pull requests"
+blocking=$(jq -r --argjson issue "$issue" '
+  [.[] | select(((.head.ref // "") == "factory/issue-\($issue)")
+    or ([(.body // "") | ascii_downcase
+      | scan("(?:^|[^a-z0-9_/#])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \\t]+#([0-9]{1,7})(?![a-z0-9_])")
+      | .[0] | tonumber] | index($issue) != null))
+    | .number] | first // ""' <<< "$prs") || fail "could not read the open pull requests"
+[ -z "$blocking" ] || refuse "pull request $blocking is open for issue $issue; close it with po-close first"
+
+if [ "$pending" = true ]; then
+  working=$(jq -r '[.labels[].name | select(. == "queued" or . == "building" or . == "needs-analysis")] | first // ""' <<< "$view")
+  [ -z "$working" ] || refuse "issue $issue has an open build that the factory is still working on ($working); wait for its outcome"
+fi
+
+if [ "$pending" = true ]; then
+  loop_outcome "$issue" failed "ended by the PO: ${reason:0:160}" || fail "the outcome of issue $issue's build could not be recorded; nothing was closed"
+fi
+
+forge_issue_comment "$APP_REPO" "$issue" "$reason" || fail "could not comment on issue $issue"
+forge_issue_close "$APP_REPO" "$issue" || fail "could not close issue $issue"
+
+loop_event po-issue-close ok "$event"

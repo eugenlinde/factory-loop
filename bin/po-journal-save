@@ -1,0 +1,52 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 1 ] || {
+  echo "usage: po-journal-save MESSAGE" >&2
+  exit 2
+}
+message=$1
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid line "$message"
+
+journal=${JOURNAL:-/po/journal}
+
+fail() {
+  loop_event po-journal-save error '{}'
+  echo "po-journal-save: $1" >&2
+  exit 1
+}
+
+export GIT_CONFIG_NOSYSTEM=1
+
+journal_git() {
+  git -C "$journal" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+journal_git add -A || fail "git add failed"
+journal_git ls-files -z > "$work/files" || fail "git ls-files failed"
+stray=()
+while IFS= read -r -d '' path; do
+  case $path in
+    .gitignore | VISION.md | ROADMAP.md | REPORT.md | events.jsonl | decisions/* | qa/*) ;;
+    *) stray+=("$path") ;;
+  esac
+done < "$work/files"
+if [ "${#stray[@]}" -gt 0 ]; then
+  journal_git --literal-pathspecs rm -q --cached -f -- "${stray[@]}" || fail "git rm failed"
+  printf 'po-journal-save: not saved, not a journal file: %q\n' "${stray[@]}" >&2
+fi
+if ! journal_git diff --cached --quiet; then
+  journal_git -c user.name=po -c user.email=po@forgejo.invalid commit -q -m "$message" || fail "git commit failed"
+fi
+
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $PO_TOKEN" \
+  journal_git push -q origin HEAD:refs/heads/journal > /dev/null 2>&1 || fail "git push failed"
+
+loop_event po-journal-save ok '{}'

@@ -1,0 +1,122 @@
+name: loop
+
+x-core-args: &core-args
+  FORGE_URL: ${FORGE_URL:?set FORGE_URL in .env}
+  CORE_URL: ${CORE_URL:?set CORE_URL in .env}
+  CORE_REF: ${CORE_REF:?set CORE_REF in .env to a release tag of the core}
+
+x-deployer-build: &deployer-build
+  context: .
+  dockerfile: images/deployer/Dockerfile
+  args: *core-args
+
+services:
+  po:
+    build:
+      context: .
+      dockerfile: images/po/Dockerfile
+      args:
+        <<: *core-args
+        APP_REPO: ${APP_REPO:?set APP_REPO in .env}
+        STACK: ${STACK:?set STACK in .env}
+        EGRESS_HOSTS: ${EGRESS_HOSTS:?set EGRESS_HOSTS in .env}
+    image: loop-po
+    secrets:
+      - forge_token
+      - claude_token
+    volumes:
+      - journal:/po/journal
+      - state:/state
+      - po-logs:/po-logs
+      - po-home:/home/po/.claude
+      - logs:/logs:ro
+      - status:/status:ro
+    networks:
+      - default
+      - loop-internal
+    init: true
+    restart: "no"
+
+  deployer:
+    build: *deployer-build
+    image: loop-deployer
+    environment:
+      FORGE_URL: ${FORGE_URL:?set FORGE_URL in .env}
+      APP_REPO: ${APP_REPO:?set APP_REPO in .env}
+      DEPLOY_TOKEN: ${PO_TOKEN:?set PO_TOKEN in .env}
+      STATUS: /status
+      LOGS: /logs
+      LOOP_DIR: /loop
+      SRC_DIR: /src
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./app-config:/loop:ro
+      - logs:/logs
+      - status:/status
+      - src:/src
+    networks:
+      - default
+      - loop-internal
+    init: true
+    restart: unless-stopped
+
+  logwatch:
+    build: *deployer-build
+    image: loop-deployer
+    command: ["/opt/loop/logwatch/logwatch.sh"]
+    environment:
+      FORGE_URL: ${FORGE_URL:?set FORGE_URL in .env}
+      APP_REPO: ${APP_REPO:?set APP_REPO in .env}
+      PO_TOKEN: ${PO_TOKEN:?set PO_TOKEN in .env}
+      LOGS: /logs
+      STATE: /state
+      CORE: /core
+    volumes:
+      - logs:/logs
+      - state:/state
+    networks:
+      - default
+    init: true
+    restart: unless-stopped
+
+  egress:
+    build:
+      context: egress
+      args:
+        EGRESS_HOSTS: ${EGRESS_HOSTS:?set EGRESS_HOSTS in .env}
+    image: loop-egress
+    networks:
+      - default
+      - loop-internal
+    restart: unless-stopped
+
+  gateway:
+    image: alpine/socat:1.8.1.3
+    command: ["tcp-listen:8080,fork,reuseaddr", "tcp-connect:app:8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - default
+      - loop-internal
+    restart: unless-stopped
+
+networks:
+  default:
+  loop-internal:
+    name: loop-internal
+    internal: true
+
+volumes:
+  journal:
+  state:
+  po-logs:
+  po-home:
+  logs:
+  status:
+  src:
+
+secrets:
+  forge_token:
+    environment: PO_TOKEN
+  claude_token:
+    environment: CLAUDE_CODE_OAUTH_TOKEN

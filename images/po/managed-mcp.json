@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "/po/mcp-browser.sh"
+    }
+  }
+}

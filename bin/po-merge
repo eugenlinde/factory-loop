@@ -1,0 +1,82 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 1 ] || {
+  echo "usage: po-merge PR" >&2
+  exit 2
+}
+pr=$1
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid issue "$pr"
+sleeper=$(loop_command LOOP_SLEEP sleep) || exit 2
+poll=${LOOP_POLL_SECONDS:-10}
+[[ $poll =~ ^[0-9]{1,4}$ ]] || {
+  echo "po-merge: LOOP_POLL_SECONDS is malformed" >&2
+  exit 2
+}
+loop_forge
+
+event=$(jq -cn --argjson pr "$pr" '{pr: $pr}')
+
+fail() {
+  loop_event po-merge error "$event"
+  echo "po-merge: $1" >&2
+  exit 1
+}
+
+refuse() {
+  loop_event po-merge refused "$event"
+  echo "po-merge: $1" >&2
+  exit 3
+}
+
+view=$(forge_pr_view "$APP_REPO" "$pr" state,labels,headRefOid,closingIssuesReferences) || fail "could not read pull request $pr"
+thread=$(forge_issue_view "$APP_REPO" "$pr" comments) || fail "could not read the comments of pull request $pr"
+
+state=$(jq -r '.state' <<< "$view")
+head=$(jq -r '.headRefOid // ""' <<< "$view")
+labelled=$(jq -r '.labels | map(.name) | index("review-passed") != null' <<< "$view")
+issue=$(jq -r '.closingIssuesReferences[0].number // ""' <<< "$view")
+bot=$(forge_bot_name)
+review=$(jq -r --arg bot "$bot" '
+  [.comments[] | select(.author.login == $bot) | .body | select(test("^(<!-- factory-review -->\\n)?\\*\\*Review of `"))] | last // ""
+  | split("\n") | map(select(startswith("**Review of `"))) | first // ""' <<< "$thread")
+
+[ "$state" = OPEN ] || refuse "pull request $pr is not open"
+loop_valid sha "$head" || refuse "pull request $pr has no readable head commit"
+[ "$labelled" = true ] || refuse "pull request $pr is not labelled review-passed"
+expected="**Review of \`${head:0:7}\`:** No critical or major findings."
+[ "$review" = "$expected" ] || refuse "the latest review of pull request $pr does not pass its current head ${head:0:7}"
+loop_valid issue "$issue" || refuse "pull request $pr closes no issue"
+
+feature=$(loop_feature_of_issue "$issue") || fail "could not read the journal's events"
+[ -n "$feature" ] || refuse "issue $issue has no feature in the journal"
+closed=$(jq -r '.closingIssuesReferences[].number' <<< "$view")
+for number in $closed; do
+  target=$(forge_issue_view "$APP_REPO" "$number" labels) || fail "could not read issue $number"
+  ! loop_for_owner "$target" || refuse "pull request $pr would close issue $number, a question for the owner"
+done
+
+forge_pr_merge "$APP_REPO" "$pr" "$head" || fail "the forge refused to merge pull request $pr"
+
+sha=""
+for attempt in 1 2 3; do
+  if merged=$(forge_pr_get "$APP_REPO" "$pr"); then
+    sha=$(jq -r '.merge_commit_sha // ""' <<< "$merged")
+    loop_valid sha "$sha" 2> /dev/null && break
+    sha=""
+  fi
+  [ "$attempt" -eq 3 ] || "$sleeper" "$poll"
+done
+if [ -z "$sha" ]; then
+  loop_event po-merge error "$(jq -cn --argjson pr "$pr" '{pr: $pr, merged: true}')"
+  echo "po-merge: pull request $pr was merged but its merge commit could not be read" >&2
+  exit 1
+fi
+
+loop_event po-merge ok "$(jq -cn --argjson pr "$pr" --argjson issue "$issue" --arg feature "$feature" --arg sha "$sha" \
+  '{pr: $pr, issue: $issue, feature: $feature, sha: $sha}')"
+printf '%s\n' "$sha"

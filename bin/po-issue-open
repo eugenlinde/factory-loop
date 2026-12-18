@@ -1,0 +1,36 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 2 ] || {
+  echo "usage: po-issue-open FEATURE TITLE (body on stdin)" >&2
+  exit 2
+}
+feature=$1
+title=$2
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid feature "$feature"
+loop_valid line "$title"
+
+text=$(cat)
+[[ -n ${text//[[:space:]]/} ]] || {
+  echo "po-issue-open: the body is empty" >&2
+  exit 2
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+printf 'Feature: %s\n\n%s\n' "$feature" "$text" > "$work/body"
+
+loop_forge
+if ! number=$(forge_issue_create "$APP_REPO" "$title" "$work/body"); then
+  loop_event po-issue-open error "$(jq -cn --arg feature "$feature" '{feature: $feature}')"
+  echo "po-issue-open: the forge refused the issue" >&2
+  exit 1
+fi
+loop_valid issue "$number"
+
+loop_event po-issue-open ok "$(jq -cn --argjson issue "$number" --arg feature "$feature" '{issue: $issue, feature: $feature}')"
+printf '%s\n' "$number"

@@ -1,0 +1,6 @@
+.core/
+.env
+app.env
+.superpowers/
+.private-patterns
+build/

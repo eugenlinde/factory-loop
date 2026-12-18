@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+echo "git $*" >> "$STUB_LOG"
+if [ -n "${STUB_GIT_FAIL_ON:-}" ]; then
+  case " $* " in
+    *"$STUB_GIT_FAIL_ON"*)
+      echo "fatal: stub failure on $STUB_GIT_FAIL_ON" >&2
+      exit 1
+      ;;
+  esac
+fi
+case " $* " in
+  *" rev-parse HEAD "*) [ -z "${STUB_GIT_HEAD:-}" ] || printf '%s\n' "$STUB_GIT_HEAD" ;;
+  *" diff --cached --quiet "*) [ -z "${STUB_GIT_DIRTY:-}" ] || exit 1 ;;
+  *" ls-remote "*) [ -z "${STUB_GIT_LS_REMOTE:-}" ] || printf '%s\n' "$STUB_GIT_LS_REMOTE" ;;
+esac
+exit 0

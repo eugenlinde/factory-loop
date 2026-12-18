@@ -1,0 +1,1 @@
+The app lives in `app/`. Check the change against `CLAUDE.md` and the issue's spec. Read the server code for a `GET /health` that still answers 200, an error that is not logged as one JSON line with `"level":"error"`, a request that does not go through the proxy variables, and data written outside `/data`.

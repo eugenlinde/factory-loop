@@ -1,0 +1,44 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 1 ] || {
+  echo "usage: po-issue-comment ISSUE (body on stdin)" >&2
+  exit 2
+}
+issue=$1
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid issue "$issue"
+
+text=$(cat)
+[[ -n ${text//[[:space:]]/} ]] || {
+  echo "po-issue-comment: the body is empty" >&2
+  exit 2
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+printf '%s\n' "$text" > "$work/body"
+
+loop_forge
+event=$(jq -cn --argjson issue "$issue" '{issue: $issue}')
+
+if ! view=$(forge_issue_view "$APP_REPO" "$issue" labels); then
+  loop_event po-issue-comment error "$event"
+  echo "po-issue-comment: could not read issue $issue" >&2
+  exit 1
+fi
+if loop_for_owner "$view"; then
+  loop_event po-issue-comment refused "$event"
+  echo "po-issue-comment: issue $issue is a question for the owner" >&2
+  exit 3
+fi
+if ! forge_issue_comment_file "$APP_REPO" "$issue" "$work/body"; then
+  loop_event po-issue-comment error "$event"
+  echo "po-issue-comment: the forge refused the comment" >&2
+  exit 1
+fi
+
+loop_event po-issue-comment ok "$event"

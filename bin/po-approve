@@ -1,0 +1,57 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+. "${0%/*}/count.sh"
+
+[ "$#" -eq 2 ] || {
+  echo "usage: po-approve ISSUE FEATURE" >&2
+  exit 2
+}
+issue=$1
+feature=$2
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid issue "$issue"
+loop_valid feature "$feature"
+loop_forge
+
+event=$(jq -cn --argjson issue "$issue" --arg feature "$feature" '{issue: $issue, feature: $feature}')
+
+fail() {
+  loop_event po-approve error "$event"
+  echo "po-approve: $1" >&2
+  exit 1
+}
+
+refuse() {
+  loop_event po-approve refused "$event"
+  echo "po-approve: $1" >&2
+  exit 3
+}
+
+view=$(forge_issue_view "$APP_REPO" "$issue" url,state,labels) || fail "could not read issue $issue"
+jq -e --argjson issue "$issue" '(.url // "") | test("/issues/\($issue)$")' <<< "$view" > /dev/null ||
+  refuse "$issue is a pull request, not an issue"
+! loop_for_owner "$view" || refuse "issue $issue is a question for the owner"
+[ "$(jq -r '.state' <<< "$view")" = OPEN ] || refuse "issue $issue is not open"
+known=$(loop_feature_of_issue "$issue") || fail "could not read the journal's events"
+[ -z "$known" ] || [ "$known" = "$feature" ] || refuse "issue $issue belongs to $known, not $feature"
+
+builds=$(count_builds "$feature") || fail "could not count the builds of $feature"
+errors=$(count_agent_error_streak "$issue" "$feature") || fail "could not count the agent errors of issue $issue"
+streak=$(count_fail_streak) || fail "could not count the failed builds"
+total=$(count_total) || fail "could not count the builds"
+
+[ "$builds" -lt 3 ] || refuse "$feature has used its 3 builds; block it and run po-ask-owner $feature"
+[ "$errors" -lt 3 ] || refuse "issue $issue failed with an agent error 3 times in a row; run po-ask-owner $feature and wait"
+[ "$streak" -lt 5 ] || refuse "$streak failed builds in a row; run po-ask-owner ALL and wait"
+[ "$total" -lt 40 ] || refuse "$total builds in total; the experiment's build budget is spent"
+
+approved=$(jq -r '.labels | map(.name) | index("approved") != null' <<< "$view")
+if [ "$approved" = true ]; then
+  forge_issue_label "$APP_REPO" "$issue" -approved || fail "could not remove the approved label from issue $issue"
+fi
+forge_issue_label "$APP_REPO" "$issue" +approved || fail "could not approve issue $issue"
+
+loop_event po-approve ok "$event"

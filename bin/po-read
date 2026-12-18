@@ -1,0 +1,69 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 2 ] || {
+  echo "usage: po-read issue N | po-read pr N | po-read ci SHA | po-read owner N" >&2
+  exit 2
+}
+kind=$1
+target=$2
+
+case $kind in
+  issue | pr) loop_valid issue "$target" ;;
+  ci) loop_valid sha "$target" ;;
+  owner) loop_valid issue "$target" ;;
+  *)
+    echo "po-read: unknown kind: $kind" >&2
+    exit 2
+    ;;
+esac
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+
+loop_forge
+
+owner_text() {
+  jq -r --arg owner "${APP_REPO%%/*}" '
+    def clean: explode | map(select(. == 9 or . == 10 or (. >= 32 and . != 127))) | implode;
+    def bounded: if length > 20000 then .[0:20000] + "\n(cut at 20000 characters)" else . end;
+    [.comments[] | select(.author.login == $owner)] as $answers
+    | "issue \(.number): \(.title | clean | gsub("[\n\t]"; " "))",
+      "state: \(.state)",
+      "labels: \([.labels[].name] | join(", "))",
+      (if ($answers | length) > 50 then "(\(($answers | length) - 50) earlier comments by the owner not shown)" else empty end),
+      (if ($answers | length) == 0 then "no comment by the owner yet"
+       else $answers[-50:][] | "comment by \($owner) at \(.createdAt):\n\(.body | clean | bounded)" end)'
+}
+
+fetch() {
+  local view comments
+  case $kind in
+    issue) forge_issue_view "$APP_REPO" "$target" number,title,body,url,labels,state,author,createdAt,comments ;;
+    pr)
+      view=$(forge_pr_view "$APP_REPO" "$target" number,title,body,url,labels,state,author,headRefOid,headRefName,mergeable,closingIssuesReferences) || return
+      comments=$(forge_issue_view "$APP_REPO" "$target" comments) || return
+      jq -c --argjson extra "$comments" '. + {comments: $extra.comments}' <<< "$view"
+      ;;
+    ci) forge_commit_statuses "$APP_REPO" "$target" ;;
+    owner)
+      view=$(forge_issue_view "$APP_REPO" "$target" number,title,labels,state,comments) || return
+      owner_text <<< "$view"
+      ;;
+  esac
+}
+
+if ! result=$(fetch); then
+  loop_event po-read error "$(jq -cn --arg kind "$kind" '{kind: $kind}')"
+  echo "po-read: the forge refused the read" >&2
+  exit 1
+fi
+
+if [ "$kind" = ci ]; then
+  event=$(jq -cn --arg kind "$kind" --arg sha "$target" '{kind: $kind, sha: $sha}')
+else
+  event=$(jq -cn --arg kind "$kind" --argjson issue "$target" '{kind: $kind, issue: $issue}')
+fi
+loop_event po-read ok "$event"
+printf '%s\n' "$result"

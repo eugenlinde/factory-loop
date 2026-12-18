@@ -1,0 +1,82 @@
+{
+  "env": {
+    "BASH_DEFAULT_TIMEOUT_MS": "600000",
+    "BASH_MAX_TIMEOUT_MS": "600000",
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c '/po/bash-guard.sh || exit 2'"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(po-issue-open:*)",
+      "Bash(po-issue-comment:*)",
+      "Bash(po-issue-close:*)",
+      "Bash(po-approve:*)",
+      "Bash(po-wait)",
+      "Bash(po-read:*)",
+      "Bash(po-merge:*)",
+      "Bash(po-close:*)",
+      "Bash(po-deployed:*)",
+      "Bash(po-ask-owner:*)",
+      "Bash(po-done:*)",
+      "Bash(po-journal-save:*)",
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit(journal/**)",
+      "Task",
+      "mcp__playwright__browser_navigate",
+      "mcp__playwright__browser_navigate_back",
+      "mcp__playwright__browser_snapshot",
+      "mcp__playwright__browser_take_screenshot",
+      "mcp__playwright__browser_click",
+      "mcp__playwright__browser_type",
+      "mcp__playwright__browser_fill_form",
+      "mcp__playwright__browser_select_option",
+      "mcp__playwright__browser_press_key",
+      "mcp__playwright__browser_hover",
+      "mcp__playwright__browser_wait_for",
+      "mcp__playwright__browser_console_messages",
+      "mcp__playwright__browser_network_requests",
+      "mcp__playwright__browser_tabs",
+      "mcp__playwright__browser_resize",
+      "mcp__playwright__browser_handle_dialog",
+      "mcp__playwright__browser_evaluate"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "Edit(journal/.git/**)",
+      "Edit(journal/events.jsonl)",
+      "Read(//proc/**)",
+      "Read(~/.claude/**)",
+      "Read(//run/**)",
+      "Read(//dev/**)",
+      "mcp__playwright__browser_run_code_unsafe",
+      "mcp__playwright__browser_file_upload",
+      "mcp__playwright__browser_drop",
+      "mcp__playwright__browser_find",
+      "mcp__playwright__browser_network_request",
+      "mcp__playwright__browser_pdf_save",
+      "mcp__playwright__browser_storage_state",
+      "mcp__playwright__browser_set_storage_state",
+      "mcp__playwright__browser_start_video",
+      "mcp__playwright__browser_stop_video",
+      "mcp__playwright__browser_start_tracing",
+      "mcp__playwright__browser_stop_tracing",
+      "mcp__playwright__browser_resume"
+    ]
+  },
+  "enableAllProjectMcpServers": true
+}

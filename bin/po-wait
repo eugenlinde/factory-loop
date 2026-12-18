@@ -1,0 +1,296 @@
+#!/bin/bash -p
+set -uo pipefail
+
+. "${0%/*}/lib.sh"
+. "${0%/*}/count.sh"
+
+under_timeout=$'--under-timeout\n'
+if [ "${1-}" = "$under_timeout" ]; then
+  shift
+else
+  exec timeout 570 "$BASH" -p "$0" "$under_timeout" "$@"
+fi
+
+[ "$#" -eq 0 ] || {
+  echo "usage: po-wait" >&2
+  exit 2
+}
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN || exit 2
+
+state_dir=${STATE:-/state}
+snapshot=$state_dir/wait-snapshot.json
+events=${JOURNAL:-/po/journal}/events.jsonl
+poll_seconds=${LOOP_POLL_SECONDS:-30}
+limit=${LOOP_WAIT_LIMIT:-540}
+sleeper=$(loop_command LOOP_SLEEP sleep) || exit 2
+[[ $poll_seconds =~ ^[0-9]{1,4}$ ]] || {
+  echo "po-wait: LOOP_POLL_SECONDS is malformed" >&2
+  exit 2
+}
+[[ $limit =~ ^[0-9]{1,5}$ ]] || {
+  echo "po-wait: LOOP_WAIT_LIMIT is malformed" >&2
+  exit 2
+}
+
+loop_forge || exit 1
+bot=$(forge_bot_name)
+po_login=${APP_REPO%%/*}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$state_dir"
+
+plan_program() {
+  cat <<'JQ'
+def names: [.labels[].name] | sort;
+def closing:
+  [(.body // "") | ascii_downcase
+    | scan("(?:^|[^a-z0-9_/#])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \\t]+#([0-9]{1,7})")
+    | .[0] | tonumber] | .[0];
+def line($text): {k: "line", text: $text};
+$old_f[0] as $old
+| $issues_f[0] as $issues
+| $prs_f[0] as $prs
+| $owners_f[0] as $owners
+| ($old // {}) as $o
+| ($o.issues // {}) as $oi
+| ($o.prs // {}) as $op
+| ($o.owner // {}) as $oo
+| ($issues | map(select(.state == "open" and (names | index("needs-owner") | not) and (.user.login == $po or .user.login == $bot)))) as $watched
+| ($prs | map(.number)) as $open_numbers
+| ($watched | map(.number | tostring)) as $current_issue_keys
+| ($watched | map({key: (.number | tostring), value: {labels: names, state: "open", comments: (.comments // 0)}}) | from_entries) as $cur_issues
+| ($prs | map(. as $p
+    | (closing // $op[($p.number | tostring)].issue) as $issue
+    | select($issue != null
+        and ($p.user.login == $po or $p.user.login == $bot
+          or ($op | has($p.number | tostring))
+          or ($current_issue_keys | index($issue | tostring)) != null
+          or ($oi | has($issue | tostring))))
+    | {number: $p.number, issue: $issue, labels: ($p | names), comments: ($p.comments // 0)})) as $watched_prs
+| ($watched_prs | map({key: (.number | tostring), value: {issue, labels, comments}}) | from_entries) as $cur_prs
+| ($owners | map({key: (.number | tostring), value: {state, comments: (.comments // 0)}}) | from_entries) as $cur_owner
+| {
+    snapshot: {issues: $cur_issues, prs: $cur_prs, owner: $cur_owner},
+    candidates: (
+      ([$watched[] | . as $i
+        | ($oi[($i.number | tostring)]) as $p
+        | (($i | names) - ($p.labels // [])) as $added
+        | (if $p == null and (($i.body // "") | startswith("Source: logwatch")) then [line("issue \($i.number) new-error")] else [] end)
+          + (if $added | index("spec-ready") then [line("issue \($i.number) spec-ready")] else [] end)
+          + (if $added | index("needs-info") then [line("issue \($i.number) question")] else [] end)
+          + (if $added | index("needs-human") then [{k: "human", number: $i.number, issue: $i.number, prefix: "issue \($i.number)"}] else [] end)
+          + (if ($i.comments // 0) > ($p.comments // 0) then [{k: "comments", number: $i.number, issue: $i.number, from: ($p.comments // 0), rank: 2, prefix: "issue \($i.number)"}] else [] end)
+      ] | add // [])
+      + ([$watched_prs[] | . as $p
+        | ($op[($p.number | tostring)].labels // []) as $pl
+        | ($p.labels - $pl) as $added
+        | (if $added | index("review-passed") then [line("pr \($p.number) (issue \($p.issue)) review-passed")] else [] end)
+          + (if $added | index("needs-human") then [{k: "human", number: $p.number, issue: $p.issue, prefix: "pr \($p.number) (issue \($p.issue))"}] else [] end)
+          + (($op[($p.number | tostring)].comments // 0) as $seen
+            | if $p.comments > $seen then [{k: "comments", number: $p.number, issue: $p.issue, from: $seen, rank: 1, prefix: "pr \($p.number) (issue \($p.issue))"}] else [] end)
+      ] | add // [])
+      + ([$op | to_entries[] | select(.key as $key | $open_numbers | index($key | tonumber) | not)
+        | {k: "gone", pr: (.key | tonumber), issue: .value.issue}])
+      + ([$owners[] | . as $i
+        | ($oo[($i.number | tostring)] // {state: "open", comments: 0}) as $p
+        | (if ($i.comments // 0) > $p.comments then [{k: "owner", number: $i.number, from: $p.comments}] else [] end)
+          + (if $i.state == "closed" and $p.state != "closed" then [line("owner \($i.number) closed")] else [] end)
+      ] | add // [])
+    )
+  }
+JQ
+}
+
+rebuilding() {
+  jq -e --arg bot "$bot" '[.comments[] | select(.author.login == $bot)] | last | (.body // "") | startswith("Closed: in conflict with")' <<< "$1" > /dev/null
+}
+
+closed_by_po() {
+  [ -f "$events" ] || return 1
+  local found
+  found=$(jq -c --argjson pr "$1" 'select(.tool == "po-close" and .result == "ok" and .pr == $pr)' "$events" 2> /dev/null)
+  [ -n "$found" ]
+}
+
+commented_by_po() {
+  jq -e --arg bot "$bot" --arg po "$po_login" '
+    .comments as $c
+    | ([$c | to_entries[] | select(.value.author.login == $bot) | .key] | last // -1) as $last
+    | any($c | to_entries[]; .value.author.login == $po and .key > $last)' <<< "${1:-null}" > /dev/null 2>&1
+}
+
+note_outcome() {
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$work/outcomes"
+}
+
+marker_on() {
+  local number=$1 issue=$2 thread=$3 issue_thread
+  if [ "$number" = "$issue" ]; then
+    count_agent_error "$issue" "$thread"
+    return
+  fi
+  issue_thread=$(forge_issue_view "$APP_REPO" "$issue" comments) || return 2
+  count_agent_error "$issue" "$thread" "$issue_thread"
+}
+
+resolve() {
+  local candidate kind number issue prefix from thread view state found
+  while IFS= read -r candidate; do
+    kind=$(jq -r '.k' <<< "$candidate") || return 1
+    case $kind in
+      line)
+        jq -r '.text' <<< "$candidate" >> "$work/lines" || return 1
+        ;;
+      human)
+        number=$(jq -r '.number' <<< "$candidate")
+        issue=$(jq -r '.issue' <<< "$candidate")
+        prefix=$(jq -r '.prefix' <<< "$candidate")
+        loop_valid issue "$number" || return 1
+        loop_valid issue "$issue" || return 1
+        thread=$(forge_issue_view "$APP_REPO" "$number" comments) || return 1
+        marker_on "$number" "$issue" "$thread"
+        found=$?
+        [ "$found" -ne 2 ] || return 1
+        if [ "$found" -eq 0 ]; then
+          printf '%s agent-error\n' "$prefix" >> "$work/lines"
+          note_outcome "$issue" agent-error "an agent run ended with an error"
+        else
+          printf '%s needs-human\n' "$prefix" >> "$work/lines"
+        fi
+        ;;
+      gone)
+        number=$(jq -r '.pr' <<< "$candidate")
+        issue=$(jq -r '.issue' <<< "$candidate")
+        loop_valid issue "$number" || return 1
+        loop_valid issue "$issue" || return 1
+        view=$(forge_pr_view "$APP_REPO" "$number" state,closingIssuesReferences) || return 1
+        state=$(jq -r '.state' <<< "$view") || return 1
+        if [ "$state" = CLOSED ] && ! closed_by_po "$number"; then
+          thread=$(forge_issue_view "$APP_REPO" "$number" comments) || return 1
+        fi
+        if [ "$state" = CLOSED ] && ! closed_by_po "$number" && rebuilding "$thread"; then
+          printf 'pr %s (issue %s) rebuilding\n' "$number" "$issue" >> "$work/lines"
+        elif [ "$state" = CLOSED ] && ! closed_by_po "$number" && ! commented_by_po "$thread"; then
+          marker_on "$number" "$issue" "$thread"
+          found=$?
+          [ "$found" -ne 2 ] || return 1
+          if [ "$found" -eq 0 ]; then
+            printf 'pr %s (issue %s) agent-error\n' "$number" "$issue" >> "$work/lines"
+            note_outcome "$issue" agent-error "an agent run ended with an error"
+          else
+            printf 'pr %s (issue %s) scrapped\n' "$number" "$issue" >> "$work/lines"
+            note_outcome "$issue" failed scrapped
+          fi
+        fi
+        ;;
+      comments)
+        number=$(jq -r '.number' <<< "$candidate")
+        issue=$(jq -r '.issue' <<< "$candidate")
+        from=$(jq -r '.from' <<< "$candidate")
+        loop_valid issue "$number" || return 1
+        loop_valid issue "$issue" || return 1
+        [[ $from =~ ^[0-9]{1,7}$ ]] || return 1
+        thread=$(forge_issue_view "$APP_REPO" "$number" comments) || return 1
+        if jq -e --arg bot "$bot" --argjson from "$from" '.comments[$from:] | any(.author.login == $bot)' <<< "$thread" > /dev/null; then
+          printf '%s\t%s\t%s factory-comment\n' "$(jq -r '.rank' <<< "$candidate")" "$issue" "$(jq -r '.prefix' <<< "$candidate")" >> "$work/factory"
+        fi
+        ;;
+      owner)
+        number=$(jq -r '.number' <<< "$candidate")
+        from=$(jq -r '.from' <<< "$candidate")
+        loop_valid issue "$number" || return 1
+        [[ $from =~ ^[0-9]{1,7}$ ]] || return 1
+        thread=$(forge_issue_view "$APP_REPO" "$number" comments) || return 1
+        jq -r --arg owner "$po_login" --argjson number "$number" --argjson from "$from" '
+          .comments[$from:][] | select(.author.login == $owner)
+          | "owner \($number) comment: " + (.body | gsub("[[:cntrl:]]"; " ") | .[0:300])' <<< "$thread" >> "$work/lines" || return 1
+        ;;
+      *) return 1 ;;
+    esac
+  done < "$work/candidates"
+}
+
+add_factory_comments() {
+  local issue line
+  [ -s "$work/factory" ] || return 0
+  sort -t "$(printf '\t')" -k1,1n "$work/factory" | while IFS=$'\t' read -r _ issue line; do
+    grep -qE "^issue $issue( |\$)|\(issue $issue\)" "$work/lines" || printf '%s\n' "$line" >> "$work/lines"
+  done
+}
+
+poll() {
+  local issues prs owners old plan
+  : > "$work/lines"
+  : > "$work/outcomes"
+  : > "$work/candidates"
+  : > "$work/factory"
+  issues=$(forge_issues_labelled "$APP_REPO" "") || return 1
+  prs=$(forge_prs_open "$APP_REPO") || return 1
+  owners=$(forge_issues_labelled "$APP_REPO" needs-owner) || return 1
+  printf '%s\n' "$issues" > "$work/issues.json"
+  printf '%s\n' "$prs" > "$work/prs.json"
+  printf '%s\n' "$owners" > "$work/owners.json"
+  old=$(jq -c 'select(type == "object")' "$snapshot" 2> /dev/null)
+  [ -n "$old" ] || old=null
+  printf '%s\n' "$old" > "$work/old.json"
+  plan=$(jq -cn --slurpfile old_f "$work/old.json" --slurpfile issues_f "$work/issues.json" \
+    --slurpfile prs_f "$work/prs.json" --slurpfile owners_f "$work/owners.json" \
+    --arg po "$po_login" --arg bot "$bot" "$(plan_program)") || return 1
+  jq -c '.snapshot' <<< "$plan" > "$work/new-snapshot" || return 1
+  if [ "$old" = null ]; then
+    return 0
+  fi
+  jq -c '.candidates[]' <<< "$plan" > "$work/candidates" || return 1
+  resolve || return 1
+  add_factory_comments
+}
+
+apply_outcomes() {
+  local issue result why
+  while IFS=$'\t' read -r issue result why; do
+    loop_outcome "$issue" "$result" "$why" || return 1
+  done < "$work/outcomes"
+}
+
+store_snapshot() {
+  local current temporary
+  current=$(jq -c 'select(type == "object")' "$snapshot" 2> /dev/null)
+  if [ "$current" != "$(cat "$work/new-snapshot")" ]; then
+    temporary=$(mktemp "$state_dir/.wait-snapshot.XXXXXX") || return 1
+    cp "$work/new-snapshot" "$temporary" || return 1
+    mv "$temporary" "$snapshot" || return 1
+  fi
+}
+
+if [ -e "$snapshot" ] && ! jq -e 'type == "object"' "$snapshot" > /dev/null 2>&1; then
+  echo "po-wait: the snapshot is unreadable; recording it again" >&2
+fi
+
+start=$SECONDS
+succeeded=0
+while :; do
+  if poll 2> /dev/null && apply_outcomes 2> /dev/null; then
+    succeeded=1
+    if [ -s "$work/lines" ]; then
+      count=$(wc -l < "$work/lines" | tr -d ' ')
+      cat "$work/lines"
+      loop_event po-wait changes "$(jq -cn --argjson count "$count" '{count: $count}')"
+      store_snapshot
+      exit 0
+    fi
+    store_snapshot 2> /dev/null
+  fi
+  [ $((SECONDS - start)) -lt "$limit" ] || break
+  "$sleeper" "$poll_seconds"
+done
+
+if [ "$succeeded" -eq 1 ]; then
+  loop_event po-wait pending
+  echo pending
+else
+  loop_event po-wait error
+  echo "po-wait: the forge was unreachable for the whole wait" >&2
+  exit 1
+fi

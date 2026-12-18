@@ -1,0 +1,113 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+. "${0%/*}/count.sh"
+
+under_timeout=$'--under-timeout\n'
+if [ "${1-}" = "$under_timeout" ]; then
+  shift
+else
+  exec timeout 570 "$BASH" -p "$0" "$under_timeout" "$@"
+fi
+
+[ "$#" -eq 1 ] || {
+  echo "usage: po-deployed SHA" >&2
+  exit 2
+}
+sha=$1
+loop_valid sha "$sha"
+
+status_file=${STATUS:-/status}/deployed.json
+events=${JOURNAL:-/po/journal}/events.jsonl
+poll=${LOOP_POLL_SECONDS:-10}
+limit=${LOOP_WAIT_LIMIT:-540}
+sleeper=$(loop_command LOOP_SLEEP sleep) || exit 2
+[[ $poll =~ ^[0-9]{1,4}$ ]] || {
+  echo "po-deployed: LOOP_POLL_SECONDS is malformed" >&2
+  exit 2
+}
+[[ $limit =~ ^[0-9]{1,5}$ ]] || {
+  echo "po-deployed: LOOP_WAIT_LIMIT is malformed" >&2
+  exit 2
+}
+
+readable_events() {
+  jq -cR 'fromjson? | select(type == "object")' "$events"
+}
+
+merge=""
+if [ -f "$events" ]; then
+  merge=$(readable_events | jq -c --arg sha "$sha" 'select(.tool == "po-merge" and .result == "ok" and .sha == $sha)' | tail -n 1) || {
+    echo "po-deployed: the journal's events could not be read" >&2
+    exit 1
+  }
+fi
+[ -n "$merge" ] || {
+  echo "po-deployed: no merge of $sha was recorded" >&2
+  exit 2
+}
+issue=$(jq -r '.issue' <<< "$merge")
+loop_valid issue "$issue"
+
+later_merge() {
+  readable_events | jq -rs --arg sha "$sha" --arg deployed "$1" '
+    (to_entries | map(select(.value.tool == "po-merge" and .value.result == "ok" and .value.sha == $sha)) | last.key // -1) as $mine
+    | to_entries | map(select(.key > $mine and .value.tool == "po-merge" and .value.result == "ok" and .value.sha == $deployed)) | length'
+}
+
+record() {
+  loop_event po-deployed "$1" "$(jq -cn --arg sha "$sha" '{sha: $sha}')"
+}
+
+outcome() {
+  loop_outcome "$issue" "$1" "$2" || {
+    record error
+    echo "po-deployed: the outcome of issue $issue could not be recorded; the journal's events may be unreadable" >&2
+    exit 1
+  }
+}
+
+waited=0
+while :; do
+  if status=$(jq -c 'select(type == "object" and (.sha | type) == "string" and (.ok | type) == "boolean")' "$status_file" 2> /dev/null) && [ -n "$status" ]; then
+    deployed=$(jq -r '.sha' <<< "$status")
+    ok=$(jq -r '.ok' <<< "$status")
+    if [ "$deployed" = "$sha" ] && [ "$ok" = true ]; then
+      outcome merged "the deploy of the merge commit succeeded"
+      record deployed
+      printf 'deployed %s\n' "$sha"
+      exit 0
+    fi
+    if [ "$deployed" = "$sha" ]; then
+      error=$(jq -r '(.error // "") | tostring | gsub("[[:cntrl:]]"; " ") | .[0:150]' <<< "$status")
+      [[ -n ${error//[[:space:]]/} ]] || error="the build failed"
+      outcome failed "build error: $error"
+      record build-error
+      printf 'build-error %s\n' "$error"
+      exit 0
+    fi
+    if loop_valid sha "$deployed" 2> /dev/null && [ "$(later_merge "$deployed")" -gt 0 ]; then
+      if [ "$ok" = true ]; then
+        outcome merged "deployed in the later commit ${deployed:0:12}"
+      else
+        error=$(jq -r '(.error // "") | tostring | gsub("[[:cntrl:]]"; " ") | .[0:120]' <<< "$status")
+        [[ -n ${error//[[:space:]]/} ]] || error="the build failed"
+        outcome failed "the later commit ${deployed:0:12} failed to deploy: $error"
+      fi
+      record superseded
+      printf 'superseded by %s\n' "$deployed"
+      exit 0
+    fi
+  fi
+  [ "$waited" -lt "$limit" ] || break
+  "$sleeper" "$poll"
+  if [ "$poll" -gt 0 ]; then
+    waited=$((waited + poll))
+  else
+    waited=$((waited + 1))
+  fi
+done
+
+record pending
+echo pending

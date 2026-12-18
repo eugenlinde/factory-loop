@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+case " $* " in
+  *" compose "*" up "*)
+    echo "APP_SRC=${APP_SRC:-}" >> "$STUB_LOG"
+    [ -z "${STUB_DOCKER_UP_OUTPUT:-}" ] || printf '%b\n' "$STUB_DOCKER_UP_OUTPUT"
+    exit "${STUB_DOCKER_UP_EXIT:-0}"
+    ;;
+  *" logs -f "*)
+    [ -z "${STUB_DOCKER_LOGS_OUTPUT:-}" ] || printf '%b' "$STUB_DOCKER_LOGS_OUTPUT"
+    if [ -n "${STUB_DOCKER_LOGS_SLEEP:-}" ]; then
+      echo "logs-pid $$" >> "$STUB_LOG"
+      exec -a "docker logs -f loop-app-app-1" bash -c 'sleep 30; :'
+    fi
+    ;;
+  *" inspect "*) [ -z "${STUB_DOCKER_NO_CONTAINER:-}" ] || exit 1 ;;
+esac
+exit 0

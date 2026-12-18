@@ -1,0 +1,1 @@
+the stack is `node-web`: TypeScript, the factory's `node-web` pack, a Vite frontend with Ant Design, a Node server on Node 24; you pick the rest (backend framework, libraries). CI runs the npm scripts `typecheck`, `lint`, `test` and `build`, whatever the factory's agents make them do

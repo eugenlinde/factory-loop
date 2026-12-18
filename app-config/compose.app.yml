@@ -1,0 +1,27 @@
+services:
+  app:
+    build: ${APP_SRC}
+    env_file: /loop/app.env
+    environment:
+      HTTPS_PROXY: http://egress:8888
+      HTTP_PROXY: http://egress:8888
+      NO_PROXY: localhost
+      NODE_USE_ENV_PROXY: "1"
+    volumes:
+      - app-data:/data
+    networks:
+      loop-internal:
+        aliases:
+          - loop-app
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  app-data:
+
+networks:
+  loop-internal:
+    external: true

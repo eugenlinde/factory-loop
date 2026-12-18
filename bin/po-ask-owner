@@ -1,0 +1,37 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 2 ] || {
+  echo "usage: po-ask-owner FEATURE|ALL TITLE (body on stdin)" >&2
+  exit 2
+}
+feature=$1
+title=$2
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid owner-feature "$feature"
+loop_valid line "$title"
+
+text=$(cat)
+[[ -n ${text//[[:space:]]/} ]] || {
+  echo "po-ask-owner: the body is empty" >&2
+  exit 2
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+printf '%s\n' "$text" > "$work/body"
+
+loop_forge
+event=$(jq -cn --arg feature "$feature" '{feature: $feature}')
+if ! number=$(forge_issue_create "$APP_REPO" "[$feature] $title" "$work/body" needs-owner); then
+  loop_event po-ask-owner error "$event"
+  echo "po-ask-owner: the forge refused the issue" >&2
+  exit 1
+fi
+loop_valid issue "$number"
+
+loop_event po-ask-owner ok "$(jq -cn --arg feature "$feature" --argjson owner_issue "$number" '{feature: $feature, owner_issue: $owner_issue}')"
+printf '%s\n' "$number"

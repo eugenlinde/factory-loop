@@ -1,0 +1,18 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+
+[ "$#" -eq 1 ] || {
+  echo "usage: po-done REASON" >&2
+  exit 2
+}
+reason=$1
+
+loop_valid line "$reason"
+
+state=${STATE:-/state}
+mkdir -p "$state"
+printf '%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reason" > "$state/done"
+
+loop_event po-done ok '{}'

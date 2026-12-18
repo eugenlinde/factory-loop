@@ -1,0 +1,3 @@
+Checks you may run, each with the Bash tool and written exactly so: `factory-check node-web:lint`, `factory-check node-web:test`, `factory-check node-web:build`. They run in `app/`. For the type check run `factory-check typecheck`.
+
+The app lives in `app/`: Vite, React 18, Ant Design 5 and TypeScript in strict mode. `src/` is the web page (`main.tsx`, `App.tsx`). `server/` is a Node `http` server that runs as `node server/index.ts` on Node 24 (native type stripping: erasable TypeScript syntax only, so no `enum`, no `namespace`, no parameter properties, and relative imports end in `.ts`). It serves `dist/` and answers `GET /health` with 200 and `{"ok":true}`. Tests are in `app/test/` and run with vitest.

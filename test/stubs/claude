@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+dir=${STUB_CLAUDE_DIR:?}
+echo "claude $*" >> "$STUB_LOG"
+echo "cwd $(pwd)" >> "$STUB_LOG"
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then echo "token in env" >> "$STUB_LOG"; fi
+
+n=$(($(cat "$dir/count" 2> /dev/null || echo 0) + 1))
+echo "$n" > "$dir/count"
+
+id=""
+prev=""
+for arg in "$@"; do
+  case $prev in --session-id | --resume) id=$arg ;; esac
+  prev=$arg
+done
+
+if [ ! -e "$dir/$n.out" ] && [ ! -e "$dir/$n.exit" ] && [ ! -e "$dir/$n.done" ]; then
+  mkdir -p "$STATE"
+  touch "$STATE/done"
+  exit 0
+fi
+if [ -e "$dir/$n.out" ]; then sed "s/SESSION_ID/$id/g" "$dir/$n.out"; fi
+if [ -e "$dir/$n.done" ]; then
+  mkdir -p "$STATE"
+  touch "$STATE/done"
+fi
+exit "$(cat "$dir/$n.exit" 2> /dev/null || echo 0)"

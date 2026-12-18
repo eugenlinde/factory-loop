@@ -1,0 +1,10 @@
+.env
+app-config
+.git
+.core
+.superpowers
+po/journal
+template
+test
+stacks/*/app/node_modules
+stacks/*/app/dist

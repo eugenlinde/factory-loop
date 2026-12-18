@@ -1,0 +1,64 @@
+#!/bin/bash -p
+set -euo pipefail
+
+. "${0%/*}/lib.sh"
+. "${0%/*}/count.sh"
+
+[ "$#" -eq 1 ] || {
+  echo "usage: po-close PR (reason on stdin)" >&2
+  exit 2
+}
+pr=$1
+
+loop_env_check FORGE_URL APP_REPO PO_TOKEN
+loop_valid issue "$pr"
+
+reason=$(cat)
+[[ -n ${reason//[[:space:]]/} ]] || {
+  echo "po-close: the reason is empty" >&2
+  exit 2
+}
+loop_valid line "$reason"
+
+loop_forge
+
+event=$(jq -cn --argjson pr "$pr" '{pr: $pr}')
+
+fail() {
+  loop_event po-close error "$event"
+  echo "po-close: $1" >&2
+  exit 1
+}
+
+view=$(forge_pr_view "$APP_REPO" "$pr" state,closingIssuesReferences) || fail "could not read pull request $pr"
+thread=$(forge_issue_view "$APP_REPO" "$pr" comments) || fail "could not read the comments of pull request $pr"
+issue=$(jq -r '.closingIssuesReferences[0].number // ""' <<< "$view")
+state=$(jq -r '.state' <<< "$view")
+if [ "$state" != OPEN ]; then
+  loop_event po-close refused "$event"
+  echo "po-close: pull request $pr is not open" >&2
+  exit 3
+fi
+
+result=failed
+why="the pull request was closed without a merge"
+if [ -n "$issue" ]; then
+  loop_valid issue "$issue"
+  issue_thread=$(forge_issue_view "$APP_REPO" "$issue" comments) || fail "could not read the comments of issue $issue"
+  if count_agent_error "$issue" "$thread" "$issue_thread"; then
+    result=agent-error
+    why="an agent run ended with an error"
+  elif [ "$?" -ne 1 ]; then
+    fail "could not read the journal's events"
+  fi
+fi
+
+forge_pr_close "$APP_REPO" "$pr" "$reason" || fail "could not close pull request $pr"
+
+if [ -n "$issue" ]; then
+  event=$(jq -cn --argjson pr "$pr" --argjson issue "$issue" '{pr: $pr, issue: $issue}')
+  loop_event po-close ok "$event"
+  loop_outcome "$issue" "$result" "$why" || fail "pull request $pr was closed but its build's outcome could not be recorded"
+else
+  loop_event po-close ok "$event"
+fi

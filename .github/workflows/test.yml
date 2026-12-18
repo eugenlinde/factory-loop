@@ -1,0 +1,30 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The core's release in .env.example
+        id: core
+        run: echo "ref=$(sed -n 's/^CORE_REF=//p' .env.example)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          repository: eugenlinde/factory
+          ref: ${{ steps.core.outputs.ref }}
+          path: .core
+
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck jq
+
+      - name: Tests and shellcheck
+        run: CORE=$PWD/.core bash test/run-all.sh
+
+      - name: The stack's starting app
+        run: CORE=$PWD/.core bash test/stack-app.sh
