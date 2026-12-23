@@ -34,6 +34,7 @@ end
 
 begin "the README has its sections in order"
 expected='## What it is
+## What it did
 ## How it runs
 ## The app contract
 ## Setup
@@ -64,6 +65,17 @@ if grep -qF 'clone it again' "$README"; then fail "the README still says to clon
 grep -qF 'EGRESS_HOSTS' "$VISION" || fail "VISION.example.md does not point to EGRESS_HOSTS"
 end
 
+begin "the README says what the first run did"
+section=$(awk '/^## What it did$/ { on = 1; next } /^## / { on = 0 } on' "$README")
+for text in '44 hours' '40' '35 merged' '33' '2'; do
+  grep -qF -- "$text" <<< "$section" || fail "What it did lacks: $text"
+done
+end
+
+begin ".env.example shows that EGRESS_HOSTS takes several hosts"
+grep -qE '^EGRESS_HOSTS=[a-z0-9.-]+,[a-z0-9.-]+$' "$ROOT/.env.example" || fail "the EGRESS_HOSTS placeholder shows one host"
+end
+
 begin "VISION.example.md has the headings the PO reads"
 for heading in '## What' '## For whom' '## Language' '## Outside services' '## Done means' '## Open questions'; do
   grep -qx -- "$heading" "$VISION" || fail "VISION.example.md lacks: $heading"
@@ -84,6 +96,8 @@ workflow=$ROOT/.github/workflows/test.yml
 for text in 'repository: eugenlinde/factory' 'path: .core' "s/^CORE_REF=//p' .env.example" "CORE=\$PWD/.core bash test/run-all.sh" 'bash test/stack-app.sh' 'shellcheck'; do
   grep -qF -- "$text" "$workflow" || fail "test.yml lacks: $text"
 done
+if ! grep -qx 'permissions:' "$workflow" || ! grep -qx '  contents: read' "$workflow"; then fail "the workflow token is not read-only"; fi
+[ "$(grep -c 'uses: actions/checkout' "$workflow")" = "$(grep -c 'persist-credentials: false' "$workflow")" ] || fail "a checkout keeps the token in .git/config"
 end
 
 finish

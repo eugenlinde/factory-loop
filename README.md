@@ -15,6 +15,21 @@ What it is not:
 - Not tied to one kind of product: the vision decides what gets built. The stack is fixed per copy; the first release has one, `node-web` (TypeScript, a Vite frontend, a Node server).
 - Not GitHub: the factory runs on Forgejo. This repository is on GitHub; your app's repository lives on your Forgejo.
 
+## What it did
+
+The loop's first run was a private experiment. The owner wrote a vision of about a page for a web app that answers people's questions from a public data source with a language model behind it, and left the rest to the PO and the factory:
+
+| | |
+|---|---|
+| From the first start to `po-done` | about 44 hours, of which about 23 were pauses (the machine asleep) |
+| Issues the PO opened | 40 |
+| Pull requests | 43, of which 35 merged |
+| Deploys | 33 |
+| Decisions recorded in the journal | 17 |
+| Questions to the owner | 2 |
+
+Nobody wrote a line of the app by hand. That product stays private; this repository is the loop made product-neutral.
+
 ## How it runs
 
 The work is split between two places. Your Forgejo server writes the code: the factory's spec, implementation, review and fix agents and the app's CI run there, on your runners. The machine that runs this repository runs everything else: the PO, its QA, and the app they test.

@@ -38,8 +38,8 @@ done
 for name in CLAUDE.md START.md; do
   file=$po/$name
   text=$(< "$file")
-  text=${text//@STACK_FACTS@/$facts}
-  text=${text//@EGRESS_HOSTS@/$listed}
+  text=${text//@STACK_FACTS@/"$facts"}
+  text=${text//@EGRESS_HOSTS@/"$listed"}
   printf '%s\n' "$text" > "$file"
   left=$(grep -oE '@[A-Z_]+@' "$file" | sort -u | paste -sd ' ' -) || true
   [ -z "$left" ] || {

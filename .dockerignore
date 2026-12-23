@@ -1,4 +1,5 @@
 .env
+.private-patterns
 app-config
 .git
 .core

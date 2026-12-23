@@ -318,7 +318,7 @@ done
 end
 
 begin "no PO file names po-mcp, the eval gate or the experiment's product"
-if grep -rIilE "po-mcp|(^|[^a-z_])evals?([^a-z_]|'s|\$)|gold set|statistik|stat\\.ee|openrouter|LLM_MODEL|estonian|eesti|valmis tähendab|küsimused" "$PO" "$ROOT/images/po"; then fail "a PO file still names one"; fi
+if grep -rIilE "po-mcp|experiment|(^|[^a-z_])evals?([^a-z_]|'s|\$)|gold set|statistik|stat\\.ee|openrouter|LLM_MODEL|estonian|eesti|valmis tähendab|küsimused" "$PO" "$ROOT/images/po"; then fail "a PO file still names one"; fi
 grep -qF 'mcp__playwright__browser_navigate' "$AGENTS/qa.md" || fail "QA lost its browser"
 grep -qF "user-facing language comes from \`VISION.md\`" "$PO/CLAUDE.md" || fail "the vision is not named as the source of the user-facing language"
 end
@@ -335,6 +335,18 @@ grep -qF "outbound network reaches only \`a.example.com\` and \`b.example.org\`"
 if grep -qE '@[A-Z_]+@' "$RENDER/CLAUDE.md" "$RENDER/START.md"; then fail "a placeholder is left"; fi
 grep -qF '@STACK_FACTS@' "$PO/CLAUDE.md" || fail "the source CLAUDE.md has no @STACK_FACTS@"
 grep -qF '@EGRESS_HOSTS@' "$PO/CLAUDE.md" || fail "the source CLAUDE.md has no @EGRESS_HOSTS@"
+end
+
+begin "render.sh puts the stack's facts in literally, & and backslashes included"
+FAKE_STACKS=$CASE_DIR/stacks
+mkdir -p "$FAKE_STACKS/node-web"
+printf '%s\n' 'facts with & and \\ and more' > "$FAKE_STACKS/node-web/po.md"
+cp "$PO/CLAUDE.md" "$PO/START.md" "$RENDER/"
+OUTPUT=$(STACK=node-web EGRESS_HOSTS=a.example.com bash "$ROOT/images/po/render.sh" "$RENDER" "$FAKE_STACKS" 2>&1)
+STATUS=$?
+expect_status 0
+grep -qF 'facts with & and \\ and more' "$RENDER/CLAUDE.md" || fail "the facts were changed"
+grep -qF "text=\${text//@STACK_FACTS@/\"\$facts\"}" "$ROOT/images/po/render.sh" || fail "the replacement is not quoted (bash 5.2 turns & into the match)"
 end
 
 begin "render.sh says the app reaches no outside host when EGRESS_HOSTS is none"

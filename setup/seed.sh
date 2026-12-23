@@ -59,6 +59,12 @@ workflows=$core/example/.forgejo/workflows
   echo "seed: $core is not the factory's core" >&2
   exit 1
 }
+for file in "$workflows"/factory-*.yml; do
+  grep -q '^ *CORE_URL:' "$file" || {
+    echo "seed: $(basename "$file") of the core at $CORE_REF cannot fetch the core from CORE_URL; use the core v0.5.0 or newer" >&2
+    exit 2
+  }
+done
 
 existing=$(remote_git ls-remote --heads "$remote" "${branches[@]/#/refs/heads/}" 2> "$work/ls-remote.err") || {
   echo "seed: cannot reach $APP_REPO" >&2

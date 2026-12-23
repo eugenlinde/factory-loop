@@ -46,7 +46,7 @@ total=$(count_total) || fail "could not count the builds"
 [ "$builds" -lt 3 ] || refuse "$feature has used its 3 builds; block it and run po-ask-owner $feature"
 [ "$errors" -lt 3 ] || refuse "issue $issue failed with an agent error 3 times in a row; run po-ask-owner $feature and wait"
 [ "$streak" -lt 5 ] || refuse "$streak failed builds in a row; run po-ask-owner ALL and wait"
-[ "$total" -lt 40 ] || refuse "$total builds in total; the experiment's build budget is spent"
+[ "$total" -lt 40 ] || refuse "$total builds in total; the loop's build budget is spent"
 
 approved=$(jq -r '.labels | map(.name) | index("approved") != null' <<< "$view")
 if [ "$approved" = true ]; then

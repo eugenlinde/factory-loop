@@ -575,7 +575,7 @@ tool "" po-approve 7 F30
 expect_status 0
 tool "" po-approve 7 F30
 expect_status 3
-expect_output "po-approve: 40 builds in total; the experiment's build budget is spent"
+expect_output "po-approve: 40 builds in total; the loop's build budget is spent"
 end
 
 begin "a forge failure while reading the needs-owner issues fails and approves nothing"

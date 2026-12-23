@@ -66,7 +66,7 @@ EOF
   - `po-approve: Fnn has used its 3 builds; block it and run po-ask-owner Fnn`
   - `po-approve: issue N failed with an agent error 3 times in a row; run po-ask-owner Fnn and wait`
   - `po-approve: N failed builds in a row; run po-ask-owner ALL and wait`
-  - `po-approve: N builds in total; the experiment's build budget is spent`
+  - `po-approve: N builds in total; the loop's build budget is spent`
   - `po-approve: N is a pull request, not an issue`, `po-approve: issue N is not open`: approve only an open issue.
   - `po-approve: issue N is a question for the owner`: it is not work to build.
   - `po-approve: issue N belongs to Fxx, not Fyy`: an issue's builds count toward the feature it was opened (or first approved) with; pass that feature.
@@ -95,7 +95,7 @@ EOF
 - `po-read ci SHA`: prints the commit's CI statuses as a JSON list of `{context, state, url}`.
 - `po-read owner N`: prints `needs-owner` issue N as text: `issue N: TITLE`, `state: OPEN` or `CLOSED`, `labels: …`, then every comment the owner wrote on it, in full, each after a line `comment by OWNER at TIME:` (each cut at 20000 characters, the last 50), or `no comment by the owner yet`. You and the owner share one login, but no tool lets you comment there, so every comment it prints is the owner's.
 - `po-merge PR`: merges the pull request at the head its review passed. Prints the merge commit's SHA; pass it to `po-deployed`. Refuses with exit 3: `pull request N is not open`; `pull request N has no readable head commit`; `pull request N is not labelled review-passed`; `the latest review of pull request N does not pass its current head abc1234` (a newer commit came after the review: wait for its `review-passed`); `pull request N closes no issue`; `issue M has no feature in the journal` (approve it with a feature first); `pull request N would close issue M, a question for the owner` (close the pull request with `po-close`). Exit 1 `the forge refused to merge pull request N`: `po-read pr N`; if `mergeable` is `CONFLICTING`, the factory closes it and builds the issue once more by itself when it can (its lines follow), or marks it `needs-human` when it cannot. Exit 1 `pull request N was merged but its merge commit could not be read`: it is merged, but no tool knows its commit, so `po-deployed` cannot follow it. Record it in the decision file, read `/status/deployed.json` until it shows a commit newer than your last deployed one with `ok`, and run QA on that commit as for `deployed SHA`. That build keeps no outcome in the journal.
-- `po-close PR`, reason on stdin as one line (`po-close 12 <<< "the chart reads the wrong table"`): closes the pull request without a merge. Prints nothing. The build counts as failed, or as an agent error when the factory's comments show an agent run failed. Refuses with exit 3 `pull request N is not open`.
+- `po-close PR`, reason on stdin as one line (`po-close 12 <<< "the change does not do what the spec asks"`): closes the pull request without a merge. Prints nothing. The build counts as failed, or as an agent error when the factory's comments show an agent run failed. Refuses with exit 3 `pull request N is not open`.
 - `po-deployed SHA`: blocks until the deployer has tried the commit, at most about 8 minutes. Exit 124 means the same as `pending`: it was cut off after 9.5 minutes and recorded nothing; call it again. Prints one line:
   - `deployed SHA`: the app at `http://loop-app:8080` now runs this commit. The build is a success.
   - `build-error TEXT`: the deployer could not build or start this commit; TEXT is the end of the error. The build counts as failed. The app runs the previous commit, or this one broken when only its health check failed.
@@ -105,7 +105,7 @@ EOF
   Exit 2 `po-deployed: no merge of SHA was recorded`: pass the SHA that `po-merge` printed.
 - `po-ask-owner FEATURE TITLE`, body on stdin, FEATURE a feature id `Fnn` or `ALL`: opens the issue `[FEATURE] TITLE`, labelled `needs-owner`, which the factory leaves alone. Prints its number. When the owner closes it, `FEATURE` gets 3 fresh builds; closing an `[ALL]` issue resets the count of failed builds in a row. The body says what is needed, why, what you tried, and the exact change or answer you ask for.
 - `po-journal-save MESSAGE`: commits your files under `journal/` with MESSAGE and pushes them to the branch `journal`. Prints nothing, or `not saved, not a journal file: PATH` for a file that is not `ROADMAP.md`, `REPORT.md` or under `decisions/` or `qa/`: put it there or delete it.
-- `po-done REASON`: ends the experiment: the wrapper will not start you again. Prints nothing. Use it only as Done or the build budget says, then end your turn.
+- `po-done REASON`: ends the loop: the wrapper will not start you again. Prints nothing. Use it only as Done or the build budget says, then end your turn.
 
 ### The steps
 
@@ -145,9 +145,9 @@ Refusals from `po-approve` (exit 3):
 - `Fnn has used its 3 builds; block it and run po-ask-owner Fnn`: set the feature `blocked`, write why in its decision file, `po-ask-owner Fnn` with what was built, what failed and what you need, and go on with other features. When the owner closes it, the feature has 3 fresh builds.
 - `issue N failed with an agent error 3 times in a row; run po-ask-owner Fnn and wait`: its last 3 builds all ended in an agent error, so something outside the work is likely broken (the usage limit, the token, the factory). Set the feature `blocked`, write what failed in its decision file, `po-ask-owner Fnn` with the three errors and what their comments say, and go on with other features. When the owner closes it, the issue may be approved again.
 - `N failed builds in a row; run po-ask-owner ALL and wait`: something shared is likely broken (CI, the deployer, the stack). Ask `devops` and read the last failures, then `po-ask-owner ALL` with what failed and what you found, and `po-wait` for the owner: no build starts until the owner closes it. Settle specs meanwhile.
-- `N builds in total; the experiment's build budget is spent`: 40 builds is the end. Approve nothing more; let the open builds finish (merge, deploy and QA what passes), run QA on the deployed commit, write the final decision with where the product stands, `po-journal-save`, and `po-done` with the reason, e.g. `po-done "build budget of 40 spent"`.
+- `N builds in total; the loop's build budget is spent`: 40 builds is the end. Approve nothing more; let the open builds finish (merge, deploy and QA what passes), run QA on the deployed commit, write the final decision with where the product stands, `po-journal-save`, and `po-done` with the reason, e.g. `po-done "build budget of 40 spent"`.
 
-The 7 days. The wrapper ends the experiment 7 days after it started, even in the middle of a step: it stops your session then and does not start it again. Keep the journal saved so the record is complete whenever that happens.
+The 7 days. The wrapper ends the loop 7 days after it started, even in the middle of a step: it stops your session then and does not start it again. Keep the journal saved so the record is complete whenever that happens.
 
 Time limits. You have no clock, but every tool writes a line with its time (`at`, UTC) to `journal/events.jsonl`: the last line's time is now, and each `pending` from `po-wait` is about 8 minutes.
 

@@ -59,6 +59,12 @@ for value in 'a.b;rm' '*.x.com' 'https://x.com' 'x.com,,y.com' 'x.com, y.com' 'l
 done
 end
 
+begin "the build context leaves out the local private patterns and env files"
+for name in .private-patterns .env; do
+  grep -qxF "$name" "$ROOT/.dockerignore" || fail ".dockerignore lacks $name"
+done
+end
+
 begin "no local runner: the factory's jobs run on the forge's own runners"
 for path in runner images/job test/stubs/forgejo-runner; do
   [ ! -e "$ROOT/$path" ] || fail "$path is still there"

@@ -90,6 +90,46 @@ APP=$(checkout main)
 [ -f "$APP/.forgejo/workflows/factory-spec.yml" ] || fail "no factory workflows from the fetched core"
 end
 
+begin "the seed's own core fetch carries no token"
+setup_remotes
+SPY=$WORK/git-spy
+mkdir -p "$SPY"
+REAL_GIT=$(type -P git)
+cat > "$SPY/git" <<SCRIPT
+#!/usr/bin/env bash
+case " \$* " in
+  *core.test*)
+    line=core-git
+    [ -z "\${PO_TOKEN:-}" ] || line="\$line PO_TOKEN"
+    if env | grep -q '^GIT_CONFIG_VALUE_[0-9]*=.*Authorization'; then line="\$line config-header"; fi
+    case " \$* " in *extraHeader* | *Authorization*) line="\$line arg-header" ;; esac
+    printf '%s\n' "\$line" >> "$CASE_DIR/spy.log"
+    ;;
+esac
+exec "$REAL_GIT" "\$@"
+SCRIPT
+chmod +x "$SPY/git"
+OUTPUT=$(env -u CORE "${SEED_ENV[@]}" PATH="$SPY:$WORK/curl-only:$PATH" bash "$SEED" "$TICKET" 2>&1)
+STATUS=$?
+expect_status 0
+[ -s "$CASE_DIR/spy.log" ] || fail "the core was not fetched through git"
+if grep -v '^core-git$' "$CASE_DIR/spy.log"; then fail "a token went with the core fetch"; fi
+end
+
+begin "a core whose workflows cannot fetch from CORE_URL stops the seed before any write"
+setup_remotes
+OLD_CORE=$CASE_DIR/old-core
+cp -R "$SEED_CORE" "$OLD_CORE"
+sed -i.bak '/^ *CORE_URL:/d' "$OLD_CORE/example/.forgejo/workflows/factory-spec.yml"
+rm -f "$OLD_CORE/example/.forgejo/workflows/factory-spec.yml.bak"
+OUTPUT=$(env "${SEED_ENV[@]}" PATH="$WORK/curl-only:$PATH" CORE="$OLD_CORE" bash "$SEED" "$TICKET" 2>&1)
+STATUS=$?
+expect_status 2
+expect_output_has "factory-spec.yml"
+expect_output_has "v0.5.0"
+[ -z "$(git -C "$REMOTE/ownerone/app.git" for-each-ref)" ] || fail "something was pushed"
+end
+
 begin "a CORE_URL the core is not at stops before any write"
 setup_remotes
 seed_fetching CORE_URL=https://nowhere.test/o/factory
